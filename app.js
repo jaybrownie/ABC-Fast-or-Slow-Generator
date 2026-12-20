@@ -173,7 +173,7 @@ function renderSummary(){
  el.replaceChildren(...lines.map(line=>{const p=document.createElement('p');p.textContent=line;return p}))
 }
 function renderScores(force=false){
- $('scorePanel').hidden=!s.scoring;if(!s.scoring)return;
+ $('scorePanel').hidden=!s.scoring;if(!s.scoring)return;text('scoreTitle',s.scoreMode==='Teams'?'Team scoreboard':'Player scoreboard');
  if(!s.used.includes(s.scoreRound))s.scoreRound=s.used.at(-1)||'';
  const key=JSON.stringify([s.used,s.scoreRound,s.names,s.scoreMode,s.phase,s.scoring]);if(!force&&key===scoreKey)return;scoreKey=key;
  const canEdit=!!s.scoreRound&&(!busy()||s.scoreRound!==s.letter);
@@ -240,7 +240,7 @@ $('presentation').onclick=()=>{const on=document.body.classList.toggle('presenta
 $('scoreRound').onchange=e=>{s.scoreRound=e.target.value;renderScores(true);save()};
 $('allLetters').onclick=()=>{if(!locked()){s.excluded=[];draw();render(true)}};
 $('scoring').onchange=e=>{if(locked())return;s.scoring=e.target.checked;render(true)};
-$('scoreMode').onchange=e=>{if(locked())return;s.scoreMode=e.target.value;save()};
+$('scoreMode').onchange=e=>{if(locked())return;s.scoreMode=e.target.value;render(true)};
 function parseLines(value,max){return [...new Map(value.split(/[\n,]+/).map(x=>x.trim().slice(0,60)).filter(Boolean).map(x=>[x.toLowerCase(),x])).values()].slice(0,max)}
 $('applyNames').onclick=()=>{if(locked())return;const names=parseLines($('names').value,20);if(!names.length){alert('Enter at least one name.');return}s.names=names;s.scores={};$('names').value=names.join('\n');render(true)};
 $('categoriesOn').onchange=e=>{if(locked())return;s.categoriesOn=e.target.checked;render(true)};
