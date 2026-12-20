@@ -1,4 +1,7 @@
-# ABS Fast or Slow Generator
+# ABC Fast or Slow Generator
+
+## v2.1.1
+- Corrected app name, installed app label, and icon to ABC Fast or Slow Generator.
 
 ## v2.1
 - Natural device voice is preferred automatically, with English voice selection and adjustable speaking speed. Bundled recordings remain a fallback when device speech fails.
