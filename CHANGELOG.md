@@ -1,5 +1,8 @@
 # ABS Fast or Slow Generator
 
+## v2.1
+- Natural device voice is preferred automatically, with English voice selection and adjustable speaking speed. Bundled recordings remain a fallback when device speech fails.
+
 ## v2.0
 - v1.3: final five-second beeps, ten-second warning, end-of-round buzzer, separate voice and effects volume controls, sound test.
 - v1.4: winning-letter highlight, improved responsive presentation mode, optional full screen and screen wake lock where supported.
