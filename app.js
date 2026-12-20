@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), alphabet=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const defaultCategories=['Name','Place','Animal','Thing','Food','Occupation'];
-const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:false,categories:defaultCategories,scoreRound:''};
+const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:false,categories:defaultCategories,scoreRound:''};
 let s={...defaults},angle=0,frame=0,token=0,installEvent,highlight='',shownLetters=null,scoreKey='',lastBeep=0,warned=false,wakeLock=null,wakePending=false,confettiTimer;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const busy=()=>['spinning','announcing','running','paused'].includes(s.phase);
@@ -117,15 +117,58 @@ async function playRecorded(t,run,delay=0){
     }catch(e){reject(e)}
   })
 }
+// Prefer complete, conversational device utterances; preserve offline recordings
+// whenever speech is unavailable or fails to start.
+let nativeFailed=false,nativePrimed=false,activeUtterance=null;
+function englishVoices(){
+  if(!('speechSynthesis' in window))return [];
+  try{return speechSynthesis.getVoices().filter(v=>/^en(?:[-_]|$)/i.test(v.lang))}catch(e){return []}
+}
+function voiceRank(v){
+  const name=v.name.toLowerCase();
+  return (/(natural|neural|premium|enhanced|online)/.test(name)?80:0)+(v.localService?20:0)+(/samantha|daniel|karen|moira|serena|ava|allison|kate|google uk english|google us english/.test(name)?12:0)+(/en[-_]gb|en[-_]jm/i.test(v.lang)?3:0)+(v.default?2:0);
+}
+function chooseVoice(){
+  const voices=englishVoices();
+  const available=navigator.onLine===false?voices.filter(v=>v.localService):voices;
+  return available.find(v=>s.voiceChoice===v.voiceURI)||available.slice().sort((a,b)=>voiceRank(b)-voiceRank(a))[0]||null
+}
+function refreshVoiceOptions(){
+  const select=$('voiceChoice');if(!select)return;
+  const options=[['auto','Automatic — best available voice'],['offline','Offline recordings']];
+  const voices=englishVoices().sort((a,b)=>voiceRank(b)-voiceRank(a));
+  for(const v of voices)options.push([v.voiceURI,v.name+' ('+v.lang+(v.localService?', on device':'')+')']);
+  if(s.voiceChoice!=='auto'&&s.voiceChoice!=='offline'&&!voices.some(v=>v.voiceURI===s.voiceChoice))options.push([s.voiceChoice,'Previously selected voice (unavailable)']);
+  select.replaceChildren(...options.map(([value,label])=>{const o=document.createElement('option');o.value=value;o.textContent=label;return o}));
+  select.value=s.voiceChoice;
+}
+function speechText(t){
+  return t.replace(/^Your letter is Z(?=\.|!|$)/,'Your letter is Zed')
+}
 function playNative(t,run){
   return new Promise((resolve,reject)=>{
     if(run!==activeRun){resolve();return}
     if(!('speechSynthesis' in window))return reject(Error('Speech not supported'));
+    let startTimer,endTimer,settled=false;
+    const finish=(err)=>{if(settled)return;settled=true;clearTimeout(startTimer);clearTimeout(endTimer);if(activeUtterance===u)activeUtterance=null;err?reject(err):resolve()};
+    let u;
     try{
-      const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.volume=s.voiceVolume/100;u.onend=resolve;u.onerror=reject;
+      u=new SpeechSynthesisUtterance(speechText(t));const voice=chooseVoice();
+      if(voice)u.voice=voice;u.lang=voice?.lang||'en-GB';u.volume=s.voiceVolume/100;u.rate=clamp(Number(s.voiceRate)||.95,.8,1.15);u.pitch=1;
+      activeUtterance=u;u.onstart=()=>{clearTimeout(startTimer);endTimer=setTimeout(()=>finish(Error('Voice did not finish')),11000)};
+      u.onend=()=>finish();u.onerror=e=>finish(Error(e.error||'Voice unavailable'));
+      startTimer=setTimeout(()=>finish(Error('Voice did not start')),2200);
       speechSynthesis.resume();speechSynthesis.speak(u);
-    }catch(e){reject(e)}
+    }catch(e){finish(e)}
   })
+}
+function stopNative(){if('speechSynthesis' in window)try{speechSynthesis.cancel()}catch(e){}}
+function primeNaturalVoice(){
+  if(s.muted||s.voiceVolume===0||s.voiceChoice==='offline'||nativeFailed||nativePrimed||!('speechSynthesis' in window))return;
+  // Start a short natural phrase directly inside the user's Spin tap.
+  // This allows browsers that require user activation to enable speech.
+  nativePrimed=true;const run=activeRun;
+  playNative('Get ready!',run).then(()=>{if(run===activeRun)nativeFailed=false}).catch(()=>{if(run===activeRun){nativeFailed=true;stopNative()}})
 }
 function say(t,cb=()=>{},delay=0){
   cancelSound();
@@ -134,26 +177,31 @@ function say(t,cb=()=>{},delay=0){
   const done=()=>{if(finished)return;finished=true;if(pendingDone===done)pendingDone=null;cb()};
   pendingDone=done;
   (async()=>{
-    try{
-      await deadline(playRecorded(t,run,delay),9000);
-      if(run===activeRun)audioStatus(t==='Sound is working!'?'Test played. If you heard it, audio is ready.':'Voice announcements enabled.');
-    }catch(e){
-      if(run!==activeRun)return;
-      stopSources();
+    const tryNatural=s.voiceChoice!=='offline'&&!nativeFailed&&'speechSynthesis' in window;
+    if(tryNatural){
       try{
         if(delay)await new Promise(r=>setTimeout(r,delay*1000));
-        await deadline(playNative(t,run),6500);
-        if(run===activeRun)audioStatus('Using device voice. If silent, check volume and Silent Mode.');
-      }catch(e){
-        if(run===activeRun){
-          if('speechSynthesis' in window)try{speechSynthesis.cancel()}catch(e){}
-          audioStatus('Audio unavailable. Tap Test sound and raise media volume.');
-        }
-      }
+        if(run!==activeRun)return;
+        await playNative(t,run);
+        if(run!==activeRun)return;
+        nativeFailed=false;nativePrimed=true;
+        const voice=chooseVoice();
+        audioStatus(t==='Sound is working!'?'Voice test played: '+(voice?.name||'device voice')+'.':'Natural voice: '+(voice?.name||'device voice'));
+        done();return;
+      }catch(e){if(run!==activeRun)return;nativeFailed=true;stopNative()}
+    }
+    try{
+      await deadline(playRecorded(t,run,tryNatural?0:delay),9000);
+      if(run===activeRun)audioStatus(s.voiceChoice==='offline'?'Offline voice enabled.':'Offline voice backup active. Tap Test sound to retry the device voice.');
+    }catch(e){
+      if(run!==activeRun)return;stopSources();
+      // A deliberate offline selection can still use device speech if the recordings cannot play.
+      if(!tryNatural&&'speechSynthesis' in window){
+        try{await playNative(t,run);if(run===activeRun)audioStatus('Using device voice because offline audio was unavailable.')}catch(e){if(run===activeRun){stopNative();audioStatus('Audio unavailable. Tap Test sound and raise media volume.')}}
+      }else audioStatus('Audio unavailable. Tap Test sound and raise media volume.')
     }finally{if(run===activeRun){stopSources();done()}}
   })()
 }
-
 function updateVolumes(){if(voiceGain)voiceGain.gain.value=s.voiceVolume/100;if(fxGain)fxGain.gain.value=s.effectsVolume/100}
 function tone(freq,duration,delay=0,type='sine',volume=.28){
  if(s.muted||!s.effectsVolume||!audioContext||audioContext.state!=='running')return;
@@ -213,7 +261,7 @@ function finish(manualGame=false){
  if(stopped)buzzer();if(gameOver&&s.celebrate)celebrate();
 }
 $('spin').onclick=()=>{
- if(busy()||s.phase==='ended'||!remaining().length)return;cancelSound();unlockAudio();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
+ if(busy()||s.phase==='ended'||!remaining().length)return;cancelSound();unlockAudio();primeNaturalVoice();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
  s.phase='spinning';s.letter='';render(true);
  function animate(t){if(id!==token)return;const p=Math.min(1,Math.max(0,(t-t0)/3500));angle=from+delta*(1-Math.pow(1-p,3));const tooth=Math.floor((angle+Math.PI/2)/ratchetStep);if(tooth>lastTooth){wheelClick();lastTooth=tooth}draw();if(p<1){frame=requestAnimationFrame(animate);return}
  s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
@@ -234,7 +282,7 @@ $('newgame').onclick=()=>{if(s.phase!=='ended'&&(s.used.length||busy())&&!confir
 $('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
 $('replay').onclick=()=>{unlockAudio();say('Your letter is '+s.letter)};
 $('mute').onclick=()=>{s.muted=!s.muted;if(s.muted){cancelSound();text('soundStatus','Sound muted.')}else{unlockAudio();text('soundStatus','Sound enabled.')}render()};
-$('testSound').onclick=()=>{s.muted=false;unlockAudio();render();text('soundStatus','Playing sound test…');say('Sound is working!',()=>{},.24);wheelClick(true);tone(700,.1,.06);if(!s.voiceVolume)text('soundStatus','Voice volume is zero. Turn it up in settings to hear announcements.')};
+$('testSound').onclick=()=>{s.muted=false;nativeFailed=false;nativePrimed=false;unlockAudio();render();text('soundStatus','Playing sound test…');say('Sound is working!');wheelClick(true);tone(700,.1,.06);if(!s.voiceVolume)text('soundStatus','Voice volume is zero. Turn it up in settings to hear announcements.')};
 $('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{});else{text('soundStatus','Full screen is not supported. Use Presentation mode or the installed app.')}};
 $('presentation').onclick=()=>{const on=document.body.classList.toggle('presentation');$('presentation').setAttribute('aria-pressed',String(on));text('presentation',on?'Exit presentation':'Presentation')};
 $('scoreRound').onchange=e=>{s.scoreRound=e.target.value;renderScores(true);save()};
@@ -246,6 +294,11 @@ $('applyNames').onclick=()=>{if(locked())return;const names=parseLines($('names'
 $('categoriesOn').onchange=e=>{if(locked())return;s.categoriesOn=e.target.checked;render(true)};
 $('applyCats').onclick=()=>{if(locked())return;const list=parseLines($('categories').value,20);if(!list.length){alert('Enter at least one category.');return}s.categories=list;$('categories').value=list.join('\n');render(true)};
 $('resetCats').onclick=()=>{if(locked())return;s.categories=[...defaultCategories];$('categories').value=s.categories.join('\n');render(true)};
+refreshVoiceOptions();
+if('speechSynthesis' in window){try{speechSynthesis.addEventListener('voiceschanged',refreshVoiceOptions)}catch(e){}}
+$('voiceChoice').onchange=e=>{s.voiceChoice=e.target.value;nativeFailed=false;nativePrimed=false;save();audioStatus('Voice selection saved. Tap Test sound to preview.')};
+$('voiceRate').value=s.voiceRate;text('voiceRateLabel',Number(s.voiceRate).toFixed(2)+'×');
+$('voiceRate').oninput=e=>{s.voiceRate=Number(e.target.value);text('voiceRateLabel',s.voiceRate.toFixed(2)+'×');save()};
 for(const id of ['voiceVolume','effectsVolume']){$(id).value=s[id];text(id==='voiceVolume'?'voicePct':'effectsPct',s[id]+'%');$(id).oninput=e=>{s[id]=Number(e.target.value);updateVolumes();text(id==='voiceVolume'?'voicePct':'effectsPct',s[id]+'%');save()}}
 for(const id of ['warnings','beeps','celebrate','awake','scoring','categoriesOn'])$(id).checked=s[id];
 for(const id of ['warnings','beeps','celebrate','awake'])$(id).onchange=e=>{s[id]=e.target.checked;save();updateWake()};
