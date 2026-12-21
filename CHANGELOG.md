@@ -1,5 +1,8 @@
 # ABC Fast or Slow Generator
 
+## v3.0.3
+- Adopted the owner's final Canva artwork as the official app icon, with exact 512px original, 192px PWA icon and 180px Apple touch icon.
+
 ## v3.0.2
 - New default categories: Boy, Girl, Animal, Place, Food, TV Show/Movie, Thing. Updated bot word bank to 546 active answers (26 letters × 7 categories × 3 examples); older round results retain their original categories.
 
