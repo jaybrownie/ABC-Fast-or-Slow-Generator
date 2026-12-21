@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id), alphabet=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
-const defaultCategories=['Name','Place','Animal','Thing','Food','Occupation'];
-const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:false,categories:defaultCategories,scoreRound:'',mode:'group',botDifficulty:'normal',soloLimit:5,soloRounds:{}};
+const defaultCategories=["Boy","Girl","Animal","Place","Food","TV Show/Movie","Thing"];
+const legacyCategories=['Name','Place','Animal','Thing','Food','Occupation'];
+const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:true,categories:defaultCategories,scoreRound:'',mode:'group',botDifficulty:'normal',soloLimit:5,soloRounds:{}};
 let s={...defaults},angle=0,frame=0,token=0,installEvent,highlight='',shownLetters=null,scoreKey='',lastBeep=0,warned=false,wakeLock=null,wakePending=false,confettiTimer;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const busy=()=>['spinning','announcing','running','paused'].includes(s.phase);
@@ -8,7 +9,7 @@ const locked=()=>s.used.length>0||busy()||s.phase==='ended';
 function remaining(){return alphabet.filter(l=>!s.used.includes(l)&&!s.excluded.includes(l))}
 try{const old=JSON.parse(localStorage.getItem('abs-game'));if(old&&Array.isArray(old.used)){
  s={...defaults,...old};s.used=[...new Set(s.used.filter(l=>alphabet.includes(l)))];s.excluded=Array.isArray(s.excluded)?[...new Set(s.excluded.filter(l=>alphabet.includes(l)&&!s.used.includes(l)))]:[];if(s.excluded.length===26)s.excluded=[];
- s.names=Array.isArray(s.names)&&s.names.length?s.names:defaults.names;s.categories=Array.isArray(s.categories)?s.categories:defaultCategories;s.scores=s.scores&&typeof s.scores==='object'?s.scores:{};
+ s.names=Array.isArray(s.names)&&s.names.length?s.names:defaults.names;s.categories=Array.isArray(s.categories)?s.categories:defaultCategories;if(JSON.stringify(s.categories)===JSON.stringify(legacyCategories)){s.categories=[...defaultCategories];s.categoriesOn=true;}s.scores=s.scores&&typeof s.scores==='object'?s.scores:{};
  if(s.phase==='spinning')s.phase=s.used.length?'done':'ready';
  if(s.phase==='announcing'){s.phase='paused';s.left=s.duration;s.pausedMs=s.duration*1000}
  if(s.phase==='running'){s.left=Math.max(0,Math.ceil((s.deadline-Date.now())/1000));if(!s.left)s.phase=remaining().length?'done':'ended'}
@@ -215,13 +216,14 @@ function text(id,value){$(id).textContent=value}
 function scoreFor(letter,i){return Math.max(0,Number(s.scores[letter]?.[i])||0)}
 function total(i){return s.used.reduce((sum,l)=>sum+scoreFor(l,i),0)}
 // Solo challenge: independently scheduled computer answers, local word bank, no server.
-const soloCategories=['Name','Place','Animal','Thing','Food','Occupation'];
+const soloCategories=[...defaultCategories];
+function roundCategories(r){return Array.isArray(r?.categories)?r.categories:r?.plan?.Name||r?.plan?.Occupation?legacyCategories:soloCategories}
 let soloRenderKey='',soloReviewLetter='';
 function isSolo(){return s.mode==='solo'}
 function soloLimit(){return Math.min(26-s.excluded.length,clamp(Number(s.soloLimit)||5,1,26))}
 function soloRound(l=s.letter){return s.soloRounds?.[l]}
 function normalizeAnswer(value){return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'')}
-function bankFor(letter,category){return window.ABC_BOT_BANK?.[letter]?.[category]||[]}
+function bankFor(letter,category){return window.ABC_BOT_BANK?.[letter]?.[category]||window.ABC_BOT_LEGACY?.[letter]?.[category]||[]}
 function answerStatus(letter,cat,answer,approved){
  const n=normalizeAnswer(answer);
  if(!n)return 'blank';
@@ -239,7 +241,7 @@ function createSoloRound(letter){
    const choices=bankFor(letter,category);const value=choices.length&&Math.random()>=settings.skip?choices[Math.floor(Math.random()*choices.length)]:'';
    plan[category]={value,at:elapsed}
  }
- s.soloRounds[letter]={draft:{},approved:{},plan,settled:false,elapsed:0};
+ s.soloRounds[letter]={categories:[...soloCategories],draft:{},approved:{},plan,settled:false,elapsed:0};
  soloReviewLetter=letter;soloRenderKey='';
 }
 function elapsedSolo(){
@@ -260,7 +262,7 @@ function scoreSoloCategory(letter,cat,r){
 }
 function soloTotals(){
  const totals={you:0,computer:0,pending:0,rounds:0};
- for(const letter of s.used){const r=soloRound(letter);if(!r?.settled)continue;totals.rounds++;for(const cat of soloCategories){const m=scoreSoloCategory(letter,cat,r);totals.you+=m.you;totals.computer+=m.computer;if(m.status==='review')totals.pending++}}
+ for(const letter of s.used){const r=soloRound(letter);if(!r?.settled)continue;totals.rounds++;for(const cat of roundCategories(r)){const m=scoreSoloCategory(letter,cat,r);totals.you+=m.you;totals.computer+=m.computer;if(m.status==='review')totals.pending++}}
  return totals
 }
 function soloResultCell(value){const e=document.createElement('div');e.textContent=value;return e}
@@ -280,7 +282,7 @@ function renderSolo(force=false){
  if(!force&&key===soloRenderKey)return;soloRenderKey=key;
  $('soloFields').hidden=showResults;$('soloResults').hidden=!showResults;$('soloReviewLabel').hidden=!showResults;
  if(!showResults){
-   const fields=soloCategories.map(cat=>{
+   const fields=roundCategories(r).map(cat=>{
      const label=document.createElement('label');label.textContent=cat;const input=document.createElement('input');input.type='text';input.maxLength=80;input.autocomplete='off';input.spellcheck=false;input.setAttribute('aria-label',cat+' answer');input.placeholder=playing?s.letter+'…':'Your answer';input.disabled=!playing;input.value=r?.draft?.[cat]||'';
      input.addEventListener('input',()=>{if(s.phase!=='running'||Date.now()>=s.deadline||!soloRound())return;soloRound().draft[cat]=input.value;save()});label.append(input);return label
    });$('soloFields').replaceChildren(...fields);return
@@ -290,7 +292,7 @@ function renderSolo(force=false){
  const result=soloRound(review),container=$('soloResults');
  if(!result){container.replaceChildren();return}
  const header=document.createElement('div');header.className='solo-result header';header.append(...['Category','Your answer','Bot answer','You / Bot'].map(soloResultCell));
- let your=0,computer=0;const rows=soloCategories.map(cat=>{
+ let your=0,computer=0;const rows=roundCategories(result).map(cat=>{
    const m=scoreSoloCategory(review,cat,result);your+=m.you;computer+=m.computer;
    const row=document.createElement('div');row.className='solo-result';
    const user=soloResultCell(m.player||'—');

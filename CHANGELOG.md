@@ -1,5 +1,8 @@
 # ABC Fast or Slow Generator
 
+## v3.0.2
+- New default categories: Boy, Girl, Animal, Place, Food, TV Show/Movie, Thing. Updated bot word bank to 546 active answers (26 letters × 7 categories × 3 examples); older round results retain their original categories.
+
 ## v3.0.1
 - Scoring updated to 100 points for a unique valid answer, 50 for a matching valid answer, and 0 for an incorrect or blank answer. Group scoring instructions updated.
 
