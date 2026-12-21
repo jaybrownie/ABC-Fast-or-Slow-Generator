@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), alphabet=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const defaultCategories=['Name','Place','Animal','Thing','Food','Occupation'];
-const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:false,categories:defaultCategories,scoreRound:''};
+const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:false,categories:defaultCategories,scoreRound:'',mode:'group',botDifficulty:'normal',soloLimit:5,soloRounds:{}};
 let s={...defaults},angle=0,frame=0,token=0,installEvent,highlight='',shownLetters=null,scoreKey='',lastBeep=0,warned=false,wakeLock=null,wakePending=false,confettiTimer;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const busy=()=>['spinning','announcing','running','paused'].includes(s.phase);
@@ -214,14 +214,111 @@ function chip(text){const el=document.createElement('span');el.className='chip';
 function text(id,value){$(id).textContent=value}
 function scoreFor(letter,i){return Math.max(0,Number(s.scores[letter]?.[i])||0)}
 function total(i){return s.used.reduce((sum,l)=>sum+scoreFor(l,i),0)}
+// Solo challenge: independently scheduled computer answers, local word bank, no server.
+const soloCategories=['Name','Place','Animal','Thing','Food','Occupation'];
+let soloRenderKey='',soloReviewLetter='';
+function isSolo(){return s.mode==='solo'}
+function soloLimit(){return Math.min(26-s.excluded.length,clamp(Number(s.soloLimit)||5,1,26))}
+function soloRound(l=s.letter){return s.soloRounds?.[l]}
+function normalizeAnswer(value){return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'')}
+function bankFor(letter,category){return window.ABC_BOT_BANK?.[letter]?.[category]||[]}
+function answerStatus(letter,cat,answer,approved){
+ const n=normalizeAnswer(answer);
+ if(!n)return 'blank';
+ if(n[0]!==letter.toLowerCase())return 'wrong letter';
+ if(bankFor(letter,cat).some(value=>normalizeAnswer(value)===n)||approved===true)return 'valid';
+ return 'review'
+}
+function createSoloRound(letter){
+ if(!isSolo()||!letter||soloRound(letter))return;
+ const settings={easy:{min:5,max:13,skip:.25},normal:{min:2.7,max:7,skip:.1},hard:{min:1.1,max:3.8,skip:.025}}[s.botDifficulty]||{min:2.7,max:7,skip:.1};
+ let elapsed=0;const plan={};
+ // Each response and its time are chosen before the player can type.
+ for(const category of soloCategories.slice().sort(()=>Math.random()-.5)){
+   elapsed+=settings.min+Math.random()*(settings.max-settings.min);
+   const choices=bankFor(letter,category);const value=choices.length&&Math.random()>=settings.skip?choices[Math.floor(Math.random()*choices.length)]:'';
+   plan[category]={value,at:elapsed}
+ }
+ s.soloRounds[letter]={draft:{},approved:{},plan,settled:false,elapsed:0};
+ soloReviewLetter=letter;soloRenderKey='';
+}
+function elapsedSolo(){
+ if(s.phase==='announcing'||s.phase==='spinning')return 0;
+ if(s.phase==='running')return clamp(s.roundTotal-Math.max(0,s.deadline-Date.now())/1000,0,s.roundTotal);
+ if(s.phase==='paused')return clamp(s.roundTotal-s.pausedMs/1000,0,s.roundTotal);
+ return Math.max(0,Number(s.roundTotal)||0)
+}
+function settleSolo(elapsed=elapsedSolo()){
+ if(!isSolo()||!s.letter)return;const r=soloRound();if(!r||r.settled)return;
+ r.elapsed=Math.max(0,elapsed);r.settled=true;soloReviewLetter=s.letter;soloRenderKey='';
+}
+function botAnswer(r,cat){const p=r.plan?.[cat];return p&&p.at<=r.elapsed?p.value:''}
+function scoreSoloCategory(letter,cat,r){
+ const player=String(r.draft?.[cat]||'').trim(),bot=botAnswer(r,cat);
+ const status=answerStatus(letter,cat,player,r.approved?.[cat]);const valid=status==='valid',match=valid&&bot&&normalizeAnswer(player)===normalizeAnswer(bot);
+ return {player,bot,status,you:valid?(match?5:10):0,computer:bot?(match?5:10):0}
+}
+function soloTotals(){
+ const totals={you:0,computer:0,pending:0,rounds:0};
+ for(const letter of s.used){const r=soloRound(letter);if(!r?.settled)continue;totals.rounds++;for(const cat of soloCategories){const m=scoreSoloCategory(letter,cat,r);totals.you+=m.you;totals.computer+=m.computer;if(m.status==='review')totals.pending++}}
+ return totals
+}
+function soloResultCell(value){const e=document.createElement('div');e.textContent=value;return e}
+function renderSolo(force=false){
+ const on=isSolo();document.body.classList.toggle('solo-mode',on);
+ $('modeGroup').setAttribute('aria-pressed',String(!on));$('modeSolo').setAttribute('aria-pressed',String(on));$('soloPanel').hidden=!on;$('soloOptions').hidden=!on;
+ $('botDifficulty').disabled=locked();$('soloLimit').disabled=locked();$('botDifficulty').value=s.botDifficulty;$('soloLimit').value=String(s.soloLimit);
+ if(!on){soloRenderKey='';return}
+ const totals=soloTotals();text('yourTotal',totals.you);text('botTotal',totals.computer);
+ text('soloTimer',s.phase==='running'||s.phase==='paused'?(s.letter||'')+' · '+String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'):(s.letter?'Letter '+s.letter:'Ready'));
+ const playing=s.phase==='running',active=busy(),selected=s.letter||s.used.at(-1)||'',r=soloRound(selected),showResults=!active&&totals.rounds>0;
+ if(!s.used.includes(soloReviewLetter))soloReviewLetter=selected;
+ const review=soloRound(soloReviewLetter)?.settled?soloReviewLetter:[...s.used].reverse().find(l=>soloRound(l)?.settled)||'';
+ const key=JSON.stringify([s.phase,selected,review,totals.rounds,totals.pending,s.mode]);
+ $('soloSubmit').disabled=!playing;$('soloSubmit').hidden=!active;
+ text('soloRoundInfo',playing?'Type words starting with '+s.letter+'. The computer is answering independently.':s.phase==='paused'?'Round paused. Resume to continue typing.':active?'Get ready to type your answers.':showResults?'Compare answers below. Review unfamiliar real words honestly.':'Spin to begin. '+soloLimit()+' rounds · 10 unique / 5 matching / 0 blank or invalid.');
+ if(!force&&key===soloRenderKey)return;soloRenderKey=key;
+ $('soloFields').hidden=showResults;$('soloResults').hidden=!showResults;$('soloReviewLabel').hidden=!showResults;
+ if(!showResults){
+   const fields=soloCategories.map(cat=>{
+     const label=document.createElement('label');label.textContent=cat;const input=document.createElement('input');input.type='text';input.maxLength=80;input.autocomplete='off';input.spellcheck=false;input.setAttribute('aria-label',cat+' answer');input.placeholder=playing?s.letter+'…':'Your answer';input.disabled=!playing;input.value=r?.draft?.[cat]||'';
+     input.addEventListener('input',()=>{if(s.phase!=='running'||Date.now()>=s.deadline||!soloRound())return;soloRound().draft[cat]=input.value;save()});label.append(input);return label
+   });$('soloFields').replaceChildren(...fields);return
+ }
+ const sel=$('soloReviewRound');
+ sel.replaceChildren(...s.used.filter(l=>soloRound(l)?.settled).map(l=>{const o=document.createElement('option');o.value=l;o.textContent='Round '+(s.used.indexOf(l)+1)+' · '+l;return o}));sel.value=review;
+ const result=soloRound(review),container=$('soloResults');
+ if(!result){container.replaceChildren();return}
+ const header=document.createElement('div');header.className='solo-result header';header.append(...['Category','Your answer','Bot answer','You / Bot'].map(soloResultCell));
+ let your=0,computer=0;const rows=soloCategories.map(cat=>{
+   const m=scoreSoloCategory(review,cat,result);your+=m.you;computer+=m.computer;
+   const row=document.createElement('div');row.className='solo-result';
+   const user=soloResultCell(m.player||'—');
+   if(m.status==='wrong letter'||m.status==='review'||result.approved?.[cat]){
+     const small=document.createElement('small');small.textContent=m.status==='wrong letter'?'Wrong letter':m.status==='review'?'Not in word bank':'Manually approved';user.append(small);
+   }
+   if(m.status==='review'||result.approved?.[cat]){
+     const button=document.createElement('button');button.className='quiet';button.textContent=result.approved?.[cat]?'Undo approval':'Accept valid word';button.onclick=()=>{if(result.approved?.[cat])delete result.approved[cat];else result.approved[cat]=true;save();renderSolo(true);renderSummary()};user.append(button)
+   }
+   row.append(soloResultCell(cat),user,soloResultCell(m.bot||'—'),soloResultCell(m.you+' / '+m.computer));return row
+ });
+ const footer=document.createElement('p');footer.className='muted';footer.textContent='Round score: You '+your+' · Bot '+computer+' | '+(result.elapsed.toFixed(1))+' seconds played.';
+ container.replaceChildren(header,...rows,footer)
+}
+function changeMode(mode){
+ if(s.mode===mode)return;
+ if((s.used.length||busy()||s.phase==='ended')&&!confirm('Switching game modes starts a new game and clears the current round results. Continue?'))return;
+ s.mode=mode;document.body.classList.remove('presentation');$('presentation').setAttribute('aria-pressed','false');text('presentation','Presentation');reset()
+}
+
 function renderSummary(){
  $('summaryPanel').hidden=s.phase!=='ended';if(s.phase!=='ended')return;
  const el=$('summary'),lines=[s.used.length+' rounds / letters used · '+remaining().length+' letters remaining',s.used.length?'Letters: '+s.used.join(', '):'No letters selected.'];
- if(s.scoring&&s.names.length){const ranked=s.names.map((name,i)=>({name,points:total(i)})).sort((a,b)=>b.points-a.points);if(s.used.length){const best=ranked[0].points,winners=ranked.filter(x=>x.points===best).map(x=>x.name);lines.push((winners.length>1?'Tie: ':'Winner: ')+winners.join(', ')+' ('+best+' points)')}lines.push(...ranked.map(x=>x.name+' — '+x.points+' points'))}
+ if(isSolo()){const t=soloTotals();lines.push('You — '+t.you+' points','Computer — '+t.computer+' points');if(t.pending)lines.push(t.pending+' answers awaiting your review.');if(t.rounds)lines.push(t.you===t.computer?'Tie game!':t.you>t.computer?'You win!':'Computer wins!')}else if(s.scoring&&s.names.length){const ranked=s.names.map((name,i)=>({name,points:total(i)})).sort((a,b)=>b.points-a.points);if(s.used.length){const best=ranked[0].points,winners=ranked.filter(x=>x.points===best).map(x=>x.name);lines.push((winners.length>1?'Tie: ':'Winner: ')+winners.join(', ')+' ('+best+' points)')}lines.push(...ranked.map(x=>x.name+' — '+x.points+' points'))}
  el.replaceChildren(...lines.map(line=>{const p=document.createElement('p');p.textContent=line;return p}))
 }
 function renderScores(force=false){
- $('scorePanel').hidden=!s.scoring;if(!s.scoring)return;text('scoreTitle',s.scoreMode==='Teams'?'Team scoreboard':'Player scoreboard');
+ $('scorePanel').hidden=!s.scoring||isSolo();if(!s.scoring||isSolo())return;text('scoreTitle',s.scoreMode==='Teams'?'Team scoreboard':'Player scoreboard');
  if(!s.used.includes(s.scoreRound))s.scoreRound=s.used.at(-1)||'';
  const key=JSON.stringify([s.used,s.scoreRound,s.names,s.scoreMode,s.phase,s.scoring]);if(!force&&key===scoreKey)return;scoreKey=key;
  const canEdit=!!s.scoreRound&&(!busy()||s.scoreRound!==s.letter);
@@ -236,14 +333,14 @@ function renderSetup(){
 }
 function render(full=false){
  const active=busy(),remain=remaining().length;
- text('remaining',remain+' of '+(26-s.excluded.length)+' letters remaining');
+ text('remaining',remain+' of '+(26-s.excluded.length)+' letters remaining'+(isSolo()?' · '+Math.min(s.used.length,soloLimit())+'/'+soloLimit()+' rounds':''));
  text('round','Round '+(s.phase==='ready'||s.phase==='spinning'?(s.used.length+1):Math.max(1,s.used.length)));
  text('letter',s.letter||'–');text('clock',String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'));$('clock').classList.toggle('urgent',s.phase==='running'&&s.left<=5);$('progress').max=Math.max(1,s.roundTotal);$('progress').value=s.left;
  text('status',({ready:'Choose a time and spin.',spinning:'Selecting your letter…',announcing:'Your letter is '+s.letter+'! Get ready.',running:'Start writing!',paused:'Round paused',done:'Stop writing now! Review your answers.',ended:'Game over! '+s.used.length+' letters used.'})[s.phase]);
  $('spin').disabled=active||s.phase==='ended'||!remain;$('duration').disabled=active||s.phase==='ended';document.querySelectorAll('[data-time]').forEach(b=>b.disabled=$('duration').disabled);
  $('pause').disabled=!['running','paused'].includes(s.phase);text('pause',s.phase==='paused'?'Resume':'Pause');$('extra').disabled=!['running','paused'].includes(s.phase)||s.left>=3600;$('replay').disabled=!s.letter||['spinning','announcing'].includes(s.phase);$('endround').disabled=!['running','paused','announcing'].includes(s.phase);$('endgame').disabled=s.phase==='ended';$('undo').disabled=active||!s.used.length;$('testSound').disabled=active;text('mute','Sound: '+(s.muted?'off':'on'));
  if(full){$('history').replaceChildren(...(s.used.length?s.used.map(chip):[chip('No letters used yet')]));text('excludedList',s.excluded.length?'Excluded: '+s.excluded.slice().sort().join(', '):'');$('categoryPanel').hidden=!s.categoriesOn;$('categoryList').replaceChildren(...s.categories.map(chip));renderSetup()}
- renderScores();renderSummary();save();updateWake()
+ renderScores();renderSolo(full);renderSummary();save();updateWake()
 }
 function roundDuration(v){s.duration=clamp(Math.floor(Number(v)||60),1,3600);s.left=s.duration;s.roundTotal=s.duration;s.pausedMs=s.duration*1000;$('duration').value=s.duration;render()}
 async function updateWake(){
@@ -253,9 +350,9 @@ async function updateWake(){
  wakePending=true;try{const lock=await navigator.wakeLock.request('screen');if(!s.awake||!busy()||document.visibilityState==='hidden'){await lock.release();return}wakeLock=lock;text('awakeStatus','Screen wake lock active.');lock.addEventListener('release',()=>{if(wakeLock===lock)wakeLock=null})}catch(e){text('awakeStatus','Screen wake lock could not be activated.')}finally{wakePending=false}
 }
 function beginRound(resume=false){s.phase='running';if(!resume){s.pausedMs=s.duration*1000;s.left=s.duration;s.roundTotal=s.duration;warned=false;lastBeep=0}
- s.deadline=Date.now()+s.pausedMs;render(true);if(!resume&&s.left<=5&&s.beeps){tone(700,.085);lastBeep=s.left}}
+ s.deadline=Date.now()+s.pausedMs;render(true);if(isSolo()&&!resume){try{$('soloPanel').scrollIntoView({block:'start',behavior:'instant'})}catch(e){}}if(!resume&&s.left<=5&&s.beeps){tone(700,.085);lastBeep=s.left}}
 function finish(manualGame=false){
- const wasActive=busy(),wasSpinning=s.phase==='spinning';token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||!remaining().length?'ended':'done';render(true);
+ const wasActive=busy(),wasSpinning=s.phase==='spinning';settleSolo();token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||!remaining().length||(isSolo()&&s.used.length>=soloLimit())?'ended':'done';render(true);
  const gameOver=s.phase==='ended',stopped=wasActive&&!wasSpinning;const message=gameOver?(stopped?'Stop writing now! Game over! Thank you for playing.':'Game over! Thank you for playing.'):'Stop writing now!';
  const id=token;say(message,()=>{if(gameOver&&s.celebrate&&id===token)setTimeout(()=>{if(id===token&&s.phase==='ended')celebrationSound()},350)},stopped?.34:0);
  if(stopped)buzzer();if(gameOver&&s.celebrate)celebrate();
@@ -264,7 +361,7 @@ $('spin').onclick=()=>{
  if(busy()||s.phase==='ended'||!remaining().length)return;cancelSound();unlockAudio();primeNaturalVoice();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
  s.phase='spinning';s.letter='';render(true);
  function animate(t){if(id!==token)return;const p=Math.min(1,Math.max(0,(t-t0)/3500));angle=from+delta*(1-Math.pow(1-p,3));const tooth=Math.floor((angle+Math.PI/2)/ratchetStep);if(tooth>lastTooth){wheelClick();lastTooth=tooth}draw();if(p<1){frame=requestAnimationFrame(animate);return}
- s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
+ s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;createSoloRound(s.letter);s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
  setTimeout(()=>{if(id!==token)return;clearWheel();say('Your letter is '+s.letter+'. Start writing now!',()=>{if(id===token)beginRound()})},850)}
  frame=requestAnimationFrame(animate)
 };
@@ -277,9 +374,9 @@ $('duration').onchange=e=>roundDuration(e.target.value);document.querySelectorAl
 $('pause').onclick=()=>{unlockAudio();if(s.phase==='paused'){beginRound(true)}else if(s.phase==='running'){s.pausedMs=Math.max(0,s.deadline-Date.now());if(!s.pausedMs){finish();return}s.left=Math.ceil(s.pausedMs/1000);s.phase='paused';cancelSound();render(true)}};
 $('extra').onclick=()=>{if(!['running','paused'].includes(s.phase))return;let ms=s.phase==='running'?Math.max(0,s.deadline-Date.now()):s.pausedMs;if(!ms){finish();return}const add=Math.min(15000,3600000-ms);s.roundTotal+=add/1000;ms+=add;if(s.phase==='running')s.deadline=Date.now()+ms;else s.pausedMs=ms;s.left=Math.ceil(ms/1000);if(s.left>10)warned=false;if(s.left>5)lastBeep=0;render()};
 $('endround').onclick=()=>{unlockAudio();if(confirm('End this round?'))finish()};$('endgame').onclick=()=>{unlockAudio();if(confirm('End the entire game?'))finish(true)};
-function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';clearWheel();render(true)}
+function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},soloRounds:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';soloRenderKey='';soloReviewLetter='';clearWheel();render(true)}
 $('newgame').onclick=()=>{if(s.phase!=='ended'&&(s.used.length||busy())&&!confirm('Start a new game and clear scores and letters?'))return;reset()};$('playAgain').onclick=reset;
-$('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
+$('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];delete s.soloRounds[l];soloRenderKey='';soloReviewLetter='';s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
 $('replay').onclick=()=>{unlockAudio();say('Your letter is '+s.letter)};
 $('mute').onclick=()=>{s.muted=!s.muted;if(s.muted){cancelSound();text('soundStatus','Sound muted.')}else{unlockAudio();text('soundStatus','Sound enabled.')}render()};
 $('testSound').onclick=()=>{s.muted=false;nativeFailed=false;nativePrimed=false;unlockAudio();render();text('soundStatus','Playing sound test…');say('Sound is working!');wheelClick(true);tone(700,.1,.06);if(!s.voiceVolume)text('soundStatus','Voice volume is zero. Turn it up in settings to hear announcements.')};
@@ -294,6 +391,13 @@ $('applyNames').onclick=()=>{if(locked())return;const names=parseLines($('names'
 $('categoriesOn').onchange=e=>{if(locked())return;s.categoriesOn=e.target.checked;render(true)};
 $('applyCats').onclick=()=>{if(locked())return;const list=parseLines($('categories').value,20);if(!list.length){alert('Enter at least one category.');return}s.categories=list;$('categories').value=list.join('\n');render(true)};
 $('resetCats').onclick=()=>{if(locked())return;s.categories=[...defaultCategories];$('categories').value=s.categories.join('\n');render(true)};
+$('modeGroup').onclick=()=>changeMode('group');$('modeSolo').onclick=()=>changeMode('solo');
+$('botDifficulty').onchange=e=>{if(!locked()){s.botDifficulty=e.target.value;save();renderSolo(true)}};
+$('soloLimit').onchange=e=>{if(!locked()){s.soloLimit=Number(e.target.value);save();render(true)}};
+$('soloSubmit').onclick=()=>{if(s.phase==='running'){unlockAudio();finish()}};
+$('soloReviewRound').onchange=e=>{soloReviewLetter=e.target.value;renderSolo(true)};
+if(!s.soloRounds||typeof s.soloRounds!=='object')s.soloRounds={};
+if(isSolo()&&s.letter&&s.used.includes(s.letter)){if(!soloRound())createSoloRound(s.letter);if(['done','ended'].includes(s.phase)&&!soloRound()?.settled)settleSolo(s.roundTotal)}
 refreshVoiceOptions();
 if('speechSynthesis' in window){try{speechSynthesis.addEventListener('voiceschanged',refreshVoiceOptions)}catch(e){}}
 $('voiceChoice').onchange=e=>{s.voiceChoice=e.target.value;nativeFailed=false;nativePrimed=false;save();audioStatus('Voice selection saved. Tap Test sound to preview.')};
