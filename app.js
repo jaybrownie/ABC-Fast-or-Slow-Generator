@@ -256,7 +256,7 @@ function botAnswer(r,cat){const p=r.plan?.[cat];return p&&p.at<=r.elapsed?p.valu
 function scoreSoloCategory(letter,cat,r){
  const player=String(r.draft?.[cat]||'').trim(),bot=botAnswer(r,cat);
  const status=answerStatus(letter,cat,player,r.approved?.[cat]);const valid=status==='valid',match=valid&&bot&&normalizeAnswer(player)===normalizeAnswer(bot);
- return {player,bot,status,you:valid?(match?5:10):0,computer:bot?(match?5:10):0}
+ return {player,bot,status,you:valid?(match?50:100):0,computer:bot?(match?50:100):0}
 }
 function soloTotals(){
  const totals={you:0,computer:0,pending:0,rounds:0};
@@ -276,7 +276,7 @@ function renderSolo(force=false){
  const review=soloRound(soloReviewLetter)?.settled?soloReviewLetter:[...s.used].reverse().find(l=>soloRound(l)?.settled)||'';
  const key=JSON.stringify([s.phase,selected,review,totals.rounds,totals.pending,s.mode]);
  $('soloSubmit').disabled=!playing;$('soloSubmit').hidden=!active;
- text('soloRoundInfo',playing?'Type words starting with '+s.letter+'. The computer is answering independently.':s.phase==='paused'?'Round paused. Resume to continue typing.':active?'Get ready to type your answers.':showResults?'Compare answers below. Review unfamiliar real words honestly.':'Spin to begin. '+soloLimit()+' rounds · 10 unique / 5 matching / 0 blank or invalid.');
+ text('soloRoundInfo',playing?'Type words starting with '+s.letter+'. The computer is answering independently.':s.phase==='paused'?'Round paused. Resume to continue typing.':active?'Get ready to type your answers.':showResults?'Compare answers below. Review unfamiliar real words honestly.':'Spin to begin. '+soloLimit()+' rounds · 100 unique / 50 matching / 0 blank or invalid.');
  if(!force&&key===soloRenderKey)return;soloRenderKey=key;
  $('soloFields').hidden=showResults;$('soloResults').hidden=!showResults;$('soloReviewLabel').hidden=!showResults;
  if(!showResults){

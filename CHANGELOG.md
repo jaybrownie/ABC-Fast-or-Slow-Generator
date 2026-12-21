@@ -1,5 +1,8 @@
 # ABC Fast or Slow Generator
 
+## v3.0.1
+- Scoring updated to 100 points for a unique valid answer, 50 for a matching valid answer, and 0 for an incorrect or blank answer. Group scoring instructions updated.
+
 ## v3.0
 - Solo vs Bot: digital answers and local computer opponent with Easy, Normal and Hard difficulty, 3/5/10/all-letter rounds, six categories and a 468-answer word bank for all 26 letters.
 - Scores award 10 unique, 5 matching, and 0 invalid/blank; unknown words may be honestly self-reviewed. Bot answers and timing are planned independently before the round starts. Round history, pause/resume, undo and automatic game summaries are supported. Group mode remains available. No online account or AI API required.
