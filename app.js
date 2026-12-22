@@ -7,12 +7,17 @@ const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const busy=()=>['spinning','announcing','running','paused'].includes(s.phase);
 const locked=()=>s.used.length>0||busy()||s.phase==='ended';
 function remaining(){return alphabet.filter(l=>!s.used.includes(l)&&!s.excluded.includes(l))}
+// The same completion rule must apply when restoring and finishing a round.
+function gameLimitReached(){return !remaining().length||(isSolo()&&s.used.length>=soloLimit())}
 try{const old=JSON.parse(localStorage.getItem('abs-game'));if(old&&Array.isArray(old.used)){
  s={...defaults,...old};s.used=[...new Set(s.used.filter(l=>alphabet.includes(l)))];s.excluded=Array.isArray(s.excluded)?[...new Set(s.excluded.filter(l=>alphabet.includes(l)&&!s.used.includes(l)))]:[];if(s.excluded.length===26)s.excluded=[];
  s.names=Array.isArray(s.names)&&s.names.length?s.names:defaults.names;s.categories=Array.isArray(s.categories)?s.categories:defaultCategories;if(JSON.stringify(s.categories)===JSON.stringify(legacyCategories)){s.categories=[...defaultCategories];s.categoriesOn=true;}s.scores=s.scores&&typeof s.scores==='object'?s.scores:{};
  if(s.phase==='spinning')s.phase=s.used.length?'done':'ready';
  if(s.phase==='announcing'){s.phase='paused';s.left=s.duration;s.pausedMs=s.duration*1000}
- if(s.phase==='running'){s.left=Math.max(0,Math.ceil((s.deadline-Date.now())/1000));if(!s.left)s.phase=remaining().length?'done':'ended'}
+ if(s.phase==='running'){s.left=Math.max(0,Math.ceil((s.deadline-Date.now())/1000));if(!s.left){s.phase=gameLimitReached()?'ended':'done';s.deadline=0;s.pausedMs=0}}
+ // Repair a previously saved, incomplete game-over transition from older releases.
+ // Do not end a final round that is still running, announcing or paused.
+ if(!busy()&&gameLimitReached()){s.phase='ended';s.left=0;s.deadline=0;s.pausedMs=0}
  if(s.phase==='paused'&&!old.pausedMs)s.pausedMs=s.left*1000;
  if(!old.roundTotal)s.roundTotal=Math.max(s.duration,s.left);
 }}catch(e){}
@@ -339,7 +344,7 @@ function render(full=false){
  text('round','Round '+(s.phase==='ready'||s.phase==='spinning'?(s.used.length+1):Math.max(1,s.used.length)));
  text('letter',s.letter||'–');text('clock',String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'));$('clock').classList.toggle('urgent',s.phase==='running'&&s.left<=5);$('progress').max=Math.max(1,s.roundTotal);$('progress').value=s.left;
  text('status',({ready:'Choose a time and spin.',spinning:'Selecting your letter…',announcing:'Your letter is '+s.letter+'! Get ready.',running:'Start writing!',paused:'Round paused',done:'Stop writing now! Review your answers.',ended:'Game over! '+s.used.length+' letters used.'})[s.phase]);
- $('spin').disabled=active||s.phase==='ended'||!remain;$('duration').disabled=active||s.phase==='ended';document.querySelectorAll('[data-time]').forEach(b=>b.disabled=$('duration').disabled);
+ $('spin').disabled=active||s.phase==='ended'||gameLimitReached();$('duration').disabled=active||s.phase==='ended';document.querySelectorAll('[data-time]').forEach(b=>b.disabled=$('duration').disabled);
  $('pause').disabled=!['running','paused'].includes(s.phase);text('pause',s.phase==='paused'?'Resume':'Pause');$('extra').disabled=!['running','paused'].includes(s.phase)||s.left>=3600;$('replay').disabled=!s.letter||['spinning','announcing'].includes(s.phase);$('endround').disabled=!['running','paused','announcing'].includes(s.phase);$('endgame').disabled=s.phase==='ended';$('undo').disabled=active||!s.used.length;$('testSound').disabled=active;text('mute','Sound: '+(s.muted?'off':'on'));
  if(full){$('history').replaceChildren(...(s.used.length?s.used.map(chip):[chip('No letters used yet')]));text('excludedList',s.excluded.length?'Excluded: '+s.excluded.slice().sort().join(', '):'');$('categoryPanel').hidden=!s.categoriesOn;$('categoryList').replaceChildren(...s.categories.map(chip));renderSetup()}
  renderScores();renderSolo(full);renderSummary();save();updateWake()
@@ -354,13 +359,13 @@ async function updateWake(){
 function beginRound(resume=false){s.phase='running';if(!resume){s.pausedMs=s.duration*1000;s.left=s.duration;s.roundTotal=s.duration;warned=false;lastBeep=0}
  s.deadline=Date.now()+s.pausedMs;render(true);if(isSolo()&&!resume){try{$('soloPanel').scrollIntoView({block:'start',behavior:'instant'})}catch(e){}}if(!resume&&s.left<=5&&s.beeps){tone(700,.085);lastBeep=s.left}}
 function finish(manualGame=false){
- const wasActive=busy(),wasSpinning=s.phase==='spinning';settleSolo();token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||!remaining().length||(isSolo()&&s.used.length>=soloLimit())?'ended':'done';render(true);
+ const wasActive=busy(),wasSpinning=s.phase==='spinning';settleSolo();token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||gameLimitReached()?'ended':'done';render(true);
  const gameOver=s.phase==='ended',stopped=wasActive&&!wasSpinning;const message=gameOver?(stopped?'Stop writing now! Game over! Thank you for playing.':'Game over! Thank you for playing.'):'Stop writing now!';
  const id=token;say(message,()=>{if(gameOver&&s.celebrate&&id===token)setTimeout(()=>{if(id===token&&s.phase==='ended')celebrationSound()},350)},stopped?.34:0);
  if(stopped)buzzer();if(gameOver&&s.celebrate)celebrate();
 }
 $('spin').onclick=()=>{
- if(busy()||s.phase==='ended'||!remaining().length)return;cancelSound();unlockAudio();primeNaturalVoice();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
+ if(busy()||s.phase==='ended'||gameLimitReached())return;cancelSound();unlockAudio();primeNaturalVoice();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
  s.phase='spinning';s.letter='';render(true);
  function animate(t){if(id!==token)return;const p=Math.min(1,Math.max(0,(t-t0)/3500));angle=from+delta*(1-Math.pow(1-p,3));const tooth=Math.floor((angle+Math.PI/2)/ratchetStep);if(tooth>lastTooth){wheelClick();lastTooth=tooth}draw();if(p<1){frame=requestAnimationFrame(animate);return}
  s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;createSoloRound(s.letter);s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
