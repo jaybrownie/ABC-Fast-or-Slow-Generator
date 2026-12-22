@@ -1,5 +1,9 @@
 # ABC Fast or Slow Generator
 
+## v3.0.4
+- Correctly ends a solo game at the chosen round limit even if its final timer expires while the app is closed. Reopening an earlier saved game repairs the completed state without clearing answers or scores.
+- Uses the same round-limit check on round completion, restore, and Spin so an extra round cannot start after the limit. An unfinished final round remains playable or paused.
+
 ## v3.0.3
 - Adopted the owner's final Canva artwork as the official app icon, with exact 512px original, 192px PWA icon and 180px Apple touch icon.
 
