@@ -1,5 +1,9 @@
 # ABC Fast or Slow Generator
 
+## v3.1
+- Group Play now includes an optional personal digital answer sheet with one field per category, autosaved answers, timer-based locking and a history table of completed rounds.
+- A player on a separate device can manually select the letter called by the host and start or stop their local round; the host's timer is not remotely synchronised. Solo mode remains unchanged.
+
 ## v3.0.4
 - Correctly ends a solo game at the chosen round limit even if its final timer expires while the app is closed. Reopening an earlier saved game repairs the completed state without clearing answers or scores.
 - Uses the same round-limit check on round completion, restore, and Spin so an extra round cannot start after the limit. An unfinished final round remains playable or paused.

@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id), alphabet=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const defaultCategories=["Boy","Girl","Animal","Place","Food","TV Show/Movie","Thing"];
 const legacyCategories=['Name','Place','Animal','Thing','Food','Occupation'];
-const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:true,categories:defaultCategories,scoreRound:'',mode:'group',botDifficulty:'normal',soloLimit:5,soloRounds:{}};
+const defaults={used:[],excluded:[],phase:'ready',letter:'',duration:60,left:60,roundTotal:60,deadline:0,pausedMs:60000,muted:false,voiceVolume:100,voiceChoice:'auto',voiceRate:0.95,effectsVolume:85,warnings:true,beeps:true,celebrate:true,awake:true,scoring:false,scoreMode:'Players',names:['Player 1','Player 2'],scores:{},categoriesOn:true,categories:defaultCategories,scoreRound:'',mode:'group',botDifficulty:'normal',soloLimit:5,soloRounds:{},groupSheetOn:true,groupRounds:{}};
 let s={...defaults},angle=0,frame=0,token=0,installEvent,highlight='',shownLetters=null,scoreKey='',lastBeep=0,warned=false,wakeLock=null,wakePending=false,confettiTimer;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const busy=()=>['spinning','announcing','running','paused'].includes(s.phase);
@@ -314,8 +314,64 @@ function renderSolo(force=false){
 }
 function changeMode(mode){
  if(s.mode===mode)return;
- if((s.used.length||busy()||s.phase==='ended')&&!confirm('Switching game modes starts a new game and clears the current round results. Continue?'))return;
+ if((s.used.length||busy()||s.phase==='ended')&&!confirm('Switching game modes starts a new game and clears the current round results and answer sheets. Continue?'))return;
  s.mode=mode;document.body.classList.remove('presentation');$('presentation').setAttribute('aria-pressed','false');text('presentation','Presentation');reset()
+}
+
+// A personal digital answer sheet for group games; no shared network or accounts needed.
+let groupSheetKey='';
+function groupRound(letter=s.letter){return s.groupRounds?.[letter]}
+function groupCategories(){return Array.isArray(s.categories)&&s.categories.length?s.categories:defaultCategories}
+function createGroupRound(letter){
+ if(isSolo()||!s.groupSheetOn||!letter||groupRound(letter))return;
+ s.groupRounds[letter]={categories:[...groupCategories()],answers:[],settled:false};groupSheetKey='';
+}
+function settleGroupRound(){
+ if(isSolo())return;const r=groupRound();if(r){r.settled=true;groupSheetKey=''}
+}
+function renderSheetHistory(){
+ const container=$('sheetHistoryTable'),rounds=s.used.map(l=>[l,groupRound(l)]).filter(([,r])=>r?.settled);
+ if(!rounds.length){const p=document.createElement('p');p.className='muted';p.style.padding='10px';p.textContent='Completed rounds will appear here.';container.replaceChildren(p);return}
+ const categories=[...new Set(rounds.flatMap(([,r])=>r.categories))];
+ const table=document.createElement('table');table.className='sheet-table';
+ const thead=document.createElement('thead'),tr=document.createElement('tr');for(const label of ['Round / Letter',...categories]){const th=document.createElement('th');th.scope='col';th.textContent=label;tr.append(th)}thead.append(tr);table.append(thead);
+ const body=document.createElement('tbody');
+ for(const [letter,r] of rounds){const row=document.createElement('tr'),head=document.createElement('th');head.scope='row';head.textContent='Round '+(s.used.indexOf(letter)+1)+' · '+letter;row.append(head);for(const c of categories){const td=document.createElement('td');const i=r.categories.indexOf(c);td.textContent=i<0?'—':String(r.answers?.[i]||'').trim()||'—';row.append(td)}body.append(row)}table.append(body);container.replaceChildren(table)
+}
+function renderGroupSheet(){
+ const on=!isSolo()&&s.groupSheetOn;
+ $('digitalSheet').checked=!!s.groupSheetOn;$('groupSheetToggle').hidden=isSolo();$('groupSheet').hidden=!on;$('openSheet').hidden=!on;
+ if(!on){groupSheetKey='';return}
+ const running=s.phase==='running',active=busy(),r=groupRound(),canStart=!active&&s.phase!=='ended'&&!gameLimitReached();
+ const current=s.letter||'';
+ $('sheetRoundControls').hidden=!running;
+ text('sheetTimer',current?current+' · '+String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'):'Ready');
+ text('sheetStatus',running?'Type an answer starting with '+current+' for each category. Your answers save as you type.':s.phase==='paused'?'Paused — resume to continue typing.':s.phase==='announcing'||s.phase==='spinning'?'Get ready — answers unlock when the timer starts.':r?.settled?'Round complete. Your answers are locked; compare with the other players.':'Spin the wheel or choose the letter your host calls.');
+ const cats=r?.categories||groupCategories();
+ const key=JSON.stringify([s.phase,current,s.used,s.excluded,cats,canStart,r?.settled]);
+ if(key===groupSheetKey)return;groupSheetKey=key;
+ $('hostLetterControls').hidden=!canStart;
+ const sel=$('hostLetter'),previous=sel.value;const options=remaining();sel.replaceChildren(...options.map(l=>{const o=document.createElement('option');o.value=l;o.textContent=l;return o}));if(options.includes(previous))sel.value=previous;else if(options.length)sel.value=options[0];
+ $('startHostLetter').disabled=!canStart||!options.length;
+ const fields=cats.map((cat,i)=>{
+   const label=document.createElement('label');label.textContent=cat;
+   const input=document.createElement('input');input.type='text';input.maxLength=120;input.autocomplete='off';input.spellcheck=false;input.setAttribute('aria-label',cat+' answer');input.placeholder=current?current+'…':'Your answer';input.disabled=!running;input.value=r?.answers?.[i]||'';
+   input.addEventListener('input',()=>{
+     const rr=groupRound();if(s.phase!=='running'||!rr||rr.settled||Date.now()>=s.deadline){input.value=rr?.answers?.[i]||'';if(s.phase==='running'&&Date.now()>=s.deadline)finish();return}
+     rr.answers[i]=input.value;save()
+   });
+   label.append(input);return label
+ });
+ $('groupAnswerFields').replaceChildren(...fields);renderSheetHistory();
+}
+function openAnswerSheet(){
+ if(isSolo()||!s.groupSheetOn)return;
+ try{$('groupSheet').scrollIntoView({block:'start',behavior:'instant'})}catch(e){}
+}
+function startHostLetter(){
+ if(isSolo()||!s.groupSheetOn||busy()||s.phase==='ended'||gameLimitReached())return;
+ const letter=$('hostLetter').value;if(!remaining().includes(letter))return;
+ cancelSound();unlockAudio();roundDuration($('duration').value);token++;s.letter=letter;s.used.push(letter);s.scoreRound=letter;createGroupRound(letter);clearWheel();beginRound();openAnswerSheet()
 }
 
 function renderSummary(){
@@ -347,7 +403,7 @@ function render(full=false){
  $('spin').disabled=active||s.phase==='ended'||gameLimitReached();$('duration').disabled=active||s.phase==='ended';document.querySelectorAll('[data-time]').forEach(b=>b.disabled=$('duration').disabled);
  $('pause').disabled=!['running','paused'].includes(s.phase);text('pause',s.phase==='paused'?'Resume':'Pause');$('extra').disabled=!['running','paused'].includes(s.phase)||s.left>=3600;$('replay').disabled=!s.letter||['spinning','announcing'].includes(s.phase);$('endround').disabled=!['running','paused','announcing'].includes(s.phase);$('endgame').disabled=s.phase==='ended';$('undo').disabled=active||!s.used.length;$('testSound').disabled=active;text('mute','Sound: '+(s.muted?'off':'on'));
  if(full){$('history').replaceChildren(...(s.used.length?s.used.map(chip):[chip('No letters used yet')]));text('excludedList',s.excluded.length?'Excluded: '+s.excluded.slice().sort().join(', '):'');$('categoryPanel').hidden=!s.categoriesOn;$('categoryList').replaceChildren(...s.categories.map(chip));renderSetup()}
- renderScores();renderSolo(full);renderSummary();save();updateWake()
+ renderScores();renderSolo(full);renderGroupSheet();renderSummary();save();updateWake()
 }
 function roundDuration(v){s.duration=clamp(Math.floor(Number(v)||60),1,3600);s.left=s.duration;s.roundTotal=s.duration;s.pausedMs=s.duration*1000;$('duration').value=s.duration;render()}
 async function updateWake(){
@@ -359,7 +415,7 @@ async function updateWake(){
 function beginRound(resume=false){s.phase='running';if(!resume){s.pausedMs=s.duration*1000;s.left=s.duration;s.roundTotal=s.duration;warned=false;lastBeep=0}
  s.deadline=Date.now()+s.pausedMs;render(true);if(isSolo()&&!resume){try{$('soloPanel').scrollIntoView({block:'start',behavior:'instant'})}catch(e){}}if(!resume&&s.left<=5&&s.beeps){tone(700,.085);lastBeep=s.left}}
 function finish(manualGame=false){
- const wasActive=busy(),wasSpinning=s.phase==='spinning';settleSolo();token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||gameLimitReached()?'ended':'done';render(true);
+ const wasActive=busy(),wasSpinning=s.phase==='spinning';settleSolo();settleGroupRound();token++;cancelAnimationFrame(frame);clearWheel();s.deadline=0;s.pausedMs=0;s.left=0;s.phase=manualGame||gameLimitReached()?'ended':'done';render(true);
  const gameOver=s.phase==='ended',stopped=wasActive&&!wasSpinning;const message=gameOver?(stopped?'Stop writing now! Game over! Thank you for playing.':'Game over! Thank you for playing.'):'Stop writing now!';
  const id=token;say(message,()=>{if(gameOver&&s.celebrate&&id===token)setTimeout(()=>{if(id===token&&s.phase==='ended')celebrationSound()},350)},stopped?.34:0);
  if(stopped)buzzer();if(gameOver&&s.celebrate)celebrate();
@@ -368,7 +424,7 @@ $('spin').onclick=()=>{
  if(busy()||s.phase==='ended'||gameLimitReached())return;cancelSound();unlockAudio();primeNaturalVoice();roundDuration($('duration').value);const ls=remaining(),i=Math.floor(Math.random()*ls.length),step=2*Math.PI/ls.length,target=-Math.PI/2-(i+.5)*step,from=angle,delta=((target-from)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)+8*Math.PI,t0=performance.now(),id=++token,ratchetStep=2*Math.PI/Math.max(12,ls.length);let lastTooth=Math.floor((from+Math.PI/2)/ratchetStep);
  s.phase='spinning';s.letter='';render(true);
  function animate(t){if(id!==token)return;const p=Math.min(1,Math.max(0,(t-t0)/3500));angle=from+delta*(1-Math.pow(1-p,3));const tooth=Math.floor((angle+Math.PI/2)/ratchetStep);if(tooth>lastTooth){wheelClick();lastTooth=tooth}draw();if(p<1){frame=requestAnimationFrame(animate);return}
- s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;createSoloRound(s.letter);s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
+ s.letter=ls[i];s.used.push(s.letter);s.scoreRound=s.letter;createSoloRound(s.letter);createGroupRound(s.letter);s.phase='announcing';shownLetters=ls;highlight=s.letter;draw();render(true);wheelClick(true);
  setTimeout(()=>{if(id!==token)return;clearWheel();say('Your letter is '+s.letter+'. Start writing now!',()=>{if(id===token)beginRound()})},850)}
  frame=requestAnimationFrame(animate)
 };
@@ -381,9 +437,9 @@ $('duration').onchange=e=>roundDuration(e.target.value);document.querySelectorAl
 $('pause').onclick=()=>{unlockAudio();if(s.phase==='paused'){beginRound(true)}else if(s.phase==='running'){s.pausedMs=Math.max(0,s.deadline-Date.now());if(!s.pausedMs){finish();return}s.left=Math.ceil(s.pausedMs/1000);s.phase='paused';cancelSound();render(true)}};
 $('extra').onclick=()=>{if(!['running','paused'].includes(s.phase))return;let ms=s.phase==='running'?Math.max(0,s.deadline-Date.now()):s.pausedMs;if(!ms){finish();return}const add=Math.min(15000,3600000-ms);s.roundTotal+=add/1000;ms+=add;if(s.phase==='running')s.deadline=Date.now()+ms;else s.pausedMs=ms;s.left=Math.ceil(ms/1000);if(s.left>10)warned=false;if(s.left>5)lastBeep=0;render()};
 $('endround').onclick=()=>{unlockAudio();if(confirm('End this round?'))finish()};$('endgame').onclick=()=>{unlockAudio();if(confirm('End the entire game?'))finish(true)};
-function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},soloRounds:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';soloRenderKey='';soloReviewLetter='';clearWheel();render(true)}
-$('newgame').onclick=()=>{if(s.phase!=='ended'&&(s.used.length||busy())&&!confirm('Start a new game and clear scores and letters?'))return;reset()};$('playAgain').onclick=reset;
-$('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];delete s.soloRounds[l];soloRenderKey='';soloReviewLetter='';s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
+function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},soloRounds:{},groupRounds:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';soloRenderKey='';soloReviewLetter='';groupSheetKey='';clearWheel();render(true)}
+$('newgame').onclick=()=>{if(s.phase!=='ended'&&(s.used.length||busy())&&!confirm('Start a new game and clear scores, letters and answer sheets?'))return;reset()};$('playAgain').onclick=reset;
+$('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points and typed answers?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];delete s.soloRounds[l];delete s.groupRounds[l];groupSheetKey='';soloRenderKey='';soloReviewLetter='';s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
 $('replay').onclick=()=>{unlockAudio();say('Your letter is '+s.letter)};
 $('mute').onclick=()=>{s.muted=!s.muted;if(s.muted){cancelSound();text('soundStatus','Sound muted.')}else{unlockAudio();text('soundStatus','Sound enabled.')}render()};
 $('testSound').onclick=()=>{s.muted=false;nativeFailed=false;nativePrimed=false;unlockAudio();render();text('soundStatus','Playing sound test…');say('Sound is working!');wheelClick(true);tone(700,.1,.06);if(!s.voiceVolume)text('soundStatus','Voice volume is zero. Turn it up in settings to hear announcements.')};
@@ -403,6 +459,15 @@ $('botDifficulty').onchange=e=>{if(!locked()){s.botDifficulty=e.target.value;sav
 $('soloLimit').onchange=e=>{if(!locked()){s.soloLimit=Number(e.target.value);save();render(true)}};
 $('soloSubmit').onclick=()=>{if(s.phase==='running'){unlockAudio();finish()}};
 $('soloReviewRound').onchange=e=>{soloReviewLetter=e.target.value;renderSolo(true)};
+if(!s.groupRounds||typeof s.groupRounds!=='object'||Array.isArray(s.groupRounds))s.groupRounds={};
+if(!isSolo()&&s.letter&&s.used.includes(s.letter)){
+ if(busy()&&s.groupSheetOn&&!groupRound())createGroupRound(s.letter);
+ if(['done','ended'].includes(s.phase))settleGroupRound()
+}
+$('digitalSheet').onchange=e=>{s.groupSheetOn=e.target.checked;if(s.groupSheetOn&&busy()&&s.letter)createGroupRound(s.letter);groupSheetKey='';render(true)};
+$('openSheet').onclick=openAnswerSheet;
+$('startHostLetter').onclick=startHostLetter;
+$('sheetStop').onclick=()=>{if(s.phase==='running'){unlockAudio();finish()}};
 if(!s.soloRounds||typeof s.soloRounds!=='object')s.soloRounds={};
 if(isSolo()&&s.letter&&s.used.includes(s.letter)){if(!soloRound())createSoloRound(s.letter);if(['done','ended'].includes(s.phase)&&!soloRound()?.settled)settleSolo(s.roundTotal)}
 refreshVoiceOptions();
