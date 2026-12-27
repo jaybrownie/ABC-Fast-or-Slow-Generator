@@ -318,41 +318,61 @@ function changeMode(mode){
  s.mode=mode;document.body.classList.remove('presentation');$('presentation').setAttribute('aria-pressed','false');text('presentation','Presentation');reset()
 }
 
-// A personal digital answer sheet for group games; no shared network or accounts needed.
-let groupSheetKey='';
+// Personal digital answer sheet and per-category scoring; stored locally.
+let groupSheetKey='',groupReviewLetter='';
 function groupRound(letter=s.letter){return s.groupRounds?.[letter]}
 function groupCategories(){return Array.isArray(s.categories)&&s.categories.length?s.categories:defaultCategories}
 function createGroupRound(letter){
  if(isSolo()||!s.groupSheetOn||!letter||groupRound(letter))return;
- s.groupRounds[letter]={categories:[...groupCategories()],answers:[],settled:false};groupSheetKey='';
+ s.groupRounds[letter]={categories:[...groupCategories()],answers:[],points:[],settled:false};groupSheetKey='';groupReviewLetter='';
 }
 function settleGroupRound(){
- if(isSolo())return;const r=groupRound();if(r){r.settled=true;groupSheetKey=''}
+ if(isSolo())return;const r=groupRound();if(r){r.settled=true;groupSheetKey='';groupReviewLetter=''}
+}
+const groupPointOptions=[...new Set([0,...Array.from({length:100},(_,i)=>Math.round(100/(i+1))),...Array.from({length:100},(_,i)=>Math.floor(100/(i+1)))])].sort((a,b)=>b-a);
+function groupScoreValue(r,i){
+ if(!String(r?.answers?.[i]||'').trim())return 0;
+ const n=r?.points?.[i];return Number.isInteger(n)&&n>=0&&n<=100?n:null
+}
+function groupRoundPoints(r){return r?.settled?r.categories.reduce((t,_,i)=>t+(groupScoreValue(r,i)??0),0):0}
+function groupGamePoints(){return s.used.reduce((t,l)=>t+groupRoundPoints(groupRound(l)),0)}
+function updateSheetTotals(r){
+ text('sheetRoundPoints',groupRoundPoints(r));text('sheetGamePoints',groupGamePoints());
+ const pending=r?.settled?r.categories.filter((_,i)=>groupScoreValue(r,i)===null).length:0;
+ text('sheetScoreStatus',r?.settled?(pending?pending+' answer'+(pending===1?'':'s')+' still need a score.':'All category scores recorded.'):'Scores unlock at the end of the round.')
 }
 function renderSheetHistory(){
  const container=$('sheetHistoryTable'),rounds=s.used.map(l=>[l,groupRound(l)]).filter(([,r])=>r?.settled);
  if(!rounds.length){const p=document.createElement('p');p.className='muted';p.style.padding='10px';p.textContent='Completed rounds will appear here.';container.replaceChildren(p);return}
  const categories=[...new Set(rounds.flatMap(([,r])=>r.categories))];
  const table=document.createElement('table');table.className='sheet-table';
- const thead=document.createElement('thead'),tr=document.createElement('tr');for(const label of ['Round / Letter',...categories]){const th=document.createElement('th');th.scope='col';th.textContent=label;tr.append(th)}thead.append(tr);table.append(thead);
- const body=document.createElement('tbody');
- for(const [letter,r] of rounds){const row=document.createElement('tr'),head=document.createElement('th');head.scope='row';head.textContent='Round '+(s.used.indexOf(letter)+1)+' · '+letter;row.append(head);for(const c of categories){const td=document.createElement('td');const i=r.categories.indexOf(c);td.textContent=i<0?'—':String(r.answers?.[i]||'').trim()||'—';row.append(td)}body.append(row)}table.append(body);container.replaceChildren(table)
+ const thead=document.createElement('thead'),tr=document.createElement('tr');for(const label of ['Round / Letter',...categories,'Round points','Running total']){const th=document.createElement('th');th.scope='col';th.textContent=label;tr.append(th)}thead.append(tr);table.append(thead);
+ const body=document.createElement('tbody');let running=0;
+ for(const [letter,r] of rounds){const row=document.createElement('tr'),head=document.createElement('th');head.scope='row';head.textContent='Round '+(s.used.indexOf(letter)+1)+' · '+letter;row.append(head);for(const c of categories){const td=document.createElement('td');const i=r.categories.indexOf(c),p=groupScoreValue(r,i);td.textContent=i<0?'—':(String(r.answers?.[i]||'').trim()||'—')+' · '+(p===null?'Unscored':p+' pts');row.append(td)}const points=groupRoundPoints(r);running+=points;for(const n of [points,running]){const td=document.createElement('td');td.textContent=String(n);row.append(td)}body.append(row)}table.append(body);container.replaceChildren(table)
 }
 function renderGroupSheet(){
  const on=!isSolo()&&s.groupSheetOn;
  $('digitalSheet').checked=!!s.groupSheetOn;$('groupSheetToggle').hidden=isSolo();$('groupSheet').hidden=!on;$('openSheet').hidden=!on;
  if(!on){groupSheetKey='';return}
- const running=s.phase==='running',active=busy(),r=groupRound(),canStart=!active&&s.phase!=='ended'&&!gameLimitReached();
- const current=s.letter||'';
+ const running=s.phase==='running',active=busy(),canStart=!active&&s.phase!=='ended'&&!gameLimitReached();
+ const completed=s.used.filter(l=>groupRound(l)?.settled);
+ if(!completed.includes(groupReviewLetter))groupReviewLetter='';
+ const review=!active?(groupReviewLetter||completed.at(-1)||''):'';
+ const current=active?s.letter:(review||s.letter||''),r=groupRound(current);
  $('sheetRoundControls').hidden=!running;
- text('sheetTimer',current?current+' · '+String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'):'Ready');
- text('sheetStatus',running?'Type an answer starting with '+current+' for each category. Your answers save as you type.':s.phase==='paused'?'Paused — resume to continue typing.':s.phase==='announcing'||s.phase==='spinning'?'Get ready — answers unlock when the timer starts.':r?.settled?'Round complete. Your answers are locked; compare with the other players.':'Spin the wheel or choose the letter your host calls.');
+ $('wrongHostLetter').hidden=!(groupRound()?.manualHost&&['running','paused'].includes(s.phase));
+ text('sheetTimer',active&&current?current+' · '+String(Math.floor(s.left/60)).padStart(2,'0')+':'+String(s.left%60).padStart(2,'0'):current?'Round '+(s.used.indexOf(current)+1)+' · '+current:'Ready');
+ text('sheetStatus',running?'Type an answer starting with '+current+' for each category. Your answers save as you type.':s.phase==='paused'?'Paused — resume to continue typing.':s.phase==='announcing'||s.phase==='spinning'?'Get ready — answers unlock when the timer starts.':r?.settled?'Compare your answers, then select points for each category.':'Spin the wheel or select the letter your host calls.');
+ updateSheetTotals(r);
  const cats=r?.categories||groupCategories();
- const key=JSON.stringify([s.phase,current,s.used,s.excluded,cats,canStart,r?.settled]);
+ const key=JSON.stringify([s.phase,current,s.used,s.excluded,cats,canStart,r?.settled,completed]);
  if(key===groupSheetKey)return;groupSheetKey=key;
  $('hostLetterControls').hidden=!canStart;
- const sel=$('hostLetter'),previous=sel.value;const options=remaining();sel.replaceChildren(...options.map(l=>{const o=document.createElement('option');o.value=l;o.textContent=l;return o}));if(options.includes(previous))sel.value=previous;else if(options.length)sel.value=options[0];
- $('startHostLetter').disabled=!canStart||!options.length;
+ const sel=$('hostLetter'),options=remaining();
+ const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a letter…';placeholder.disabled=true;
+ sel.replaceChildren(placeholder,...options.map(l=>{const o=document.createElement('option');o.value=l;o.textContent=l;return o}));sel.value='';sel.disabled=!canStart||!options.length;
+ $('sheetReviewLabel').hidden=active||!completed.length;
+ $('sheetReviewRound').replaceChildren(...completed.map(l=>{const o=document.createElement('option');o.value=l;o.textContent='Round '+(s.used.indexOf(l)+1)+' · '+l;return o}));$('sheetReviewRound').value=review;
  const fields=cats.map((cat,i)=>{
    const label=document.createElement('label');label.textContent=cat;
    const input=document.createElement('input');input.type='text';input.maxLength=120;input.autocomplete='off';input.spellcheck=false;input.setAttribute('aria-label',cat+' answer');input.placeholder=current?current+'…':'Your answer';input.disabled=!running;input.value=r?.answers?.[i]||'';
@@ -360,7 +380,16 @@ function renderGroupSheet(){
      const rr=groupRound();if(s.phase!=='running'||!rr||rr.settled||Date.now()>=s.deadline){input.value=rr?.answers?.[i]||'';if(s.phase==='running'&&Date.now()>=s.deadline)finish();return}
      rr.answers[i]=input.value;save()
    });
-   label.append(input);return label
+   label.append(input);
+   if(r?.settled){
+     const score=document.createElement('select');score.setAttribute('aria-label',cat+' points');
+     const blank=document.createElement('option');blank.value='';blank.textContent='Select points…';score.append(blank);
+     for(const p of groupPointOptions){const o=document.createElement('option');o.value=String(p);o.textContent=p+' points';score.append(o)}
+     const p=groupScoreValue(r,i);score.value=p===null?'':String(p);score.disabled=!String(r.answers?.[i]||'').trim();
+     score.addEventListener('change',()=>{if(busy()||!r.settled||score.disabled)return;if(!Array.isArray(r.points))r.points=[];r.points[i]=score.value===''?null:Number(score.value);save();updateSheetTotals(r);renderSheetHistory();renderSummary()});
+     label.append(score)
+   }
+   return label
  });
  $('groupAnswerFields').replaceChildren(...fields);renderSheetHistory();
 }
@@ -371,13 +400,18 @@ function openAnswerSheet(){
 function startHostLetter(){
  if(isSolo()||!s.groupSheetOn||busy()||s.phase==='ended'||gameLimitReached())return;
  const letter=$('hostLetter').value;if(!remaining().includes(letter))return;
- cancelSound();unlockAudio();roundDuration($('duration').value);token++;s.letter=letter;s.used.push(letter);s.scoreRound=letter;createGroupRound(letter);clearWheel();beginRound();openAnswerSheet()
+ cancelSound();unlockAudio();roundDuration($('duration').value);token++;s.letter=letter;s.used.push(letter);s.scoreRound=letter;createGroupRound(letter);groupRound().manualHost=true;clearWheel();beginRound();say('Your letter is '+letter);openAnswerSheet()
 }
-
+function undoHostLetter(){
+ const r=groupRound();if(isSolo()||!r?.manualHost||!['running','paused'].includes(s.phase))return;
+ if(r.answers.some(x=>String(x||'').trim())&&!confirm('Wrong letter? This will discard only this round’s typed answers and return the letter to the wheel.'))return;
+ token++;cancelSound();const letter=s.used.pop();delete s.groupRounds[letter];delete s.scores[letter];groupSheetKey='';groupReviewLetter='';s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)
+}
 function renderSummary(){
  $('summaryPanel').hidden=s.phase!=='ended';if(s.phase!=='ended')return;
  const el=$('summary'),lines=[s.used.length+' rounds / letters used · '+remaining().length+' letters remaining',s.used.length?'Letters: '+s.used.join(', '):'No letters selected.'];
  if(isSolo()){const t=soloTotals();lines.push('You — '+t.you+' points','Computer — '+t.computer+' points');if(t.pending)lines.push(t.pending+' answers awaiting your review.');if(t.rounds)lines.push(t.you===t.computer?'Tie game!':t.you>t.computer?'You win!':'Computer wins!')}else if(s.scoring&&s.names.length){const ranked=s.names.map((name,i)=>({name,points:total(i)})).sort((a,b)=>b.points-a.points);if(s.used.length){const best=ranked[0].points,winners=ranked.filter(x=>x.points===best).map(x=>x.name);lines.push((winners.length>1?'Tie: ':'Winner: ')+winners.join(', ')+' ('+best+' points)')}lines.push(...ranked.map(x=>x.name+' — '+x.points+' points'))}
+ if(!isSolo()&&s.groupSheetOn)lines.push('My answer sheet — '+groupGamePoints()+' points');
  el.replaceChildren(...lines.map(line=>{const p=document.createElement('p');p.textContent=line;return p}))
 }
 function renderScores(force=false){
@@ -437,7 +471,7 @@ $('duration').onchange=e=>roundDuration(e.target.value);document.querySelectorAl
 $('pause').onclick=()=>{unlockAudio();if(s.phase==='paused'){beginRound(true)}else if(s.phase==='running'){s.pausedMs=Math.max(0,s.deadline-Date.now());if(!s.pausedMs){finish();return}s.left=Math.ceil(s.pausedMs/1000);s.phase='paused';cancelSound();render(true)}};
 $('extra').onclick=()=>{if(!['running','paused'].includes(s.phase))return;let ms=s.phase==='running'?Math.max(0,s.deadline-Date.now()):s.pausedMs;if(!ms){finish();return}const add=Math.min(15000,3600000-ms);s.roundTotal+=add/1000;ms+=add;if(s.phase==='running')s.deadline=Date.now()+ms;else s.pausedMs=ms;s.left=Math.ceil(ms/1000);if(s.left>10)warned=false;if(s.left>5)lastBeep=0;render()};
 $('endround').onclick=()=>{unlockAudio();if(confirm('End this round?'))finish()};$('endgame').onclick=()=>{unlockAudio();if(confirm('End the entire game?'))finish(true)};
-function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},soloRounds:{},groupRounds:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';soloRenderKey='';soloReviewLetter='';groupSheetKey='';clearWheel();render(true)}
+function reset(){token++;cancelAnimationFrame(frame);cancelSound();s={...s,used:[],scores:{},soloRounds:{},groupRounds:{},scoreRound:'',phase:'ready',letter:'',left:s.duration,roundTotal:s.duration,deadline:0,pausedMs:s.duration*1000};scoreKey='';soloRenderKey='';soloReviewLetter='';groupSheetKey='';groupReviewLetter='';clearWheel();render(true)}
 $('newgame').onclick=()=>{if(s.phase!=='ended'&&(s.used.length||busy())&&!confirm('Start a new game and clear scores, letters and answer sheets?'))return;reset()};$('playAgain').onclick=reset;
 $('undo').onclick=()=>{if(busy()||!s.used.length||!confirm('Restore the last letter and remove its round points and typed answers?'))return;token++;cancelSound();const l=s.used.pop();delete s.scores[l];delete s.soloRounds[l];delete s.groupRounds[l];groupSheetKey='';soloRenderKey='';soloReviewLetter='';s.letter=s.used.at(-1)||'';s.scoreRound=s.letter;s.phase=s.used.length?'done':'ready';s.left=s.duration;s.roundTotal=s.duration;s.deadline=0;s.pausedMs=s.duration*1000;clearWheel();render(true)};
 $('replay').onclick=()=>{unlockAudio();say('Your letter is '+s.letter)};
@@ -466,7 +500,9 @@ if(!isSolo()&&s.letter&&s.used.includes(s.letter)){
 }
 $('digitalSheet').onchange=e=>{s.groupSheetOn=e.target.checked;if(s.groupSheetOn&&busy()&&s.letter)createGroupRound(s.letter);groupSheetKey='';render(true)};
 $('openSheet').onclick=openAnswerSheet;
-$('startHostLetter').onclick=startHostLetter;
+$('hostLetter').onchange=startHostLetter;
+$('wrongHostLetter').onclick=undoHostLetter;
+$('sheetReviewRound').onchange=e=>{groupReviewLetter=e.target.value;groupSheetKey='';renderGroupSheet()};
 $('sheetStop').onclick=()=>{if(s.phase==='running'){unlockAudio();finish()}};
 if(!s.soloRounds||typeof s.soloRounds!=='object')s.soloRounds={};
 if(isSolo()&&s.letter&&s.used.includes(s.letter)){if(!soloRound())createSoloRound(s.letter);if(['done','ended'].includes(s.phase)&&!soloRound()?.settled)settleSolo(s.roundTotal)}

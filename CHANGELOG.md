@@ -1,3 +1,7 @@
+## v3.2
+- Selecting the host’s letter automatically begins the round; wrong-letter undo restores it without affecting earlier rounds.
+- Score every category after a round and track round and overall points, with editable previous-round scoring and saved history.
+
 # ABC Fast or Slow Generator
 
 ## v3.1
